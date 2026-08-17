@@ -6,6 +6,7 @@ import { LeadTable } from "./components/LeadTable";
 import { Login } from "./components/Login";
 import { Uploader } from "./components/Uploader";
 import { UnauthorizedError, currentUser, extract, logout } from "./lib/api";
+import { mapWithConcurrency } from "./lib/concurrency";
 import { downloadCsv } from "./lib/csv";
 import { prepareForUpload } from "./lib/image";
 import { findDuplicateIds, makeRow, toCapturedLead, type LeadRow } from "./lib/rows";
@@ -21,6 +22,7 @@ export function App() {
   const [rows, setRows] = useState<LeadRow[]>(() => loadRows());
   const [previews, setPreviews] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
   const [previewFile, setPreviewFile] = useState<string | null>(null);
@@ -57,52 +59,88 @@ export function App() {
   const handleExtract = useCallback(async () => {
     if (files.length === 0) return;
     setBusy(true);
-    setNotice({ kind: "info", text: "Reading the pages…" });
+    setNotice(null);
 
+    let prepared: File[];
     try {
-      const prepared = await Promise.all(files.map(prepareForUpload));
-      const response = await extract(prepared);
-
-      const nextPreviews = { ...previewsRef.current };
-      for (const file of prepared) {
-        if (file.type.startsWith("image/") && !nextPreviews[file.name]) {
-          nextPreviews[file.name] = URL.createObjectURL(file);
-        }
-      }
-      setPreviews(nextPreviews);
-
-      const newRows = response.results.flatMap((result) =>
-        result.leads.map((lead) =>
-          makeRow(lead, { sourceFile: result.sourceFile, sourceKind: result.sourceKind }),
-        ),
-      );
-
-      setRows((current) => [...current, ...newRows]);
-      setFiles([]);
-
-      const messages = [
-        `Found ${newRows.length} lead${newRows.length === 1 ? "" : "s"} across ` +
-          `${response.results.length} page${response.results.length === 1 ? "" : "s"}.`,
-      ];
-      for (const failure of response.errors) messages.push(`${failure.sourceFile}: ${failure.error}`);
-      for (const result of response.results) {
-        for (const warning of result.warnings) messages.push(`${result.sourceFile}: ${warning}`);
-      }
-
-      setNotice({
-        kind: response.errors.length > 0 ? "error" : "success",
-        text: messages.join("  •  "),
-      });
+      prepared = await Promise.all(files.map(prepareForUpload));
     } catch (error) {
-      if (error instanceof UnauthorizedError) {
-        setAuth({ state: "out" });
-        setNotice({ kind: "error", text: "Your session expired. Sign in again — your leads are still here." });
-      } else {
-        setNotice({ kind: "error", text: error instanceof Error ? error.message : String(error) });
-      }
-    } finally {
+      setNotice({ kind: "error", text: error instanceof Error ? error.message : String(error) });
       setBusy(false);
+      return;
     }
+
+    // Thumbnails go up front so rows have something to point at as they land.
+    const nextPreviews = { ...previewsRef.current };
+    for (const file of prepared) {
+      if (file.type.startsWith("image/") && !nextPreviews[file.name]) {
+        nextPreviews[file.name] = URL.createObjectURL(file);
+      }
+    }
+    setPreviews(nextPreviews);
+
+    setProgress({ done: 0, total: prepared.length });
+
+    const failures: string[] = [];
+    const warnings: string[] = [];
+    let found = 0;
+    let sessionLost = false;
+
+    // One request per page rather than one for the whole batch. A single page
+    // finishes well inside any platform's request timeout, a slow page cannot
+    // hold up the rest, and rows appear as each page is read instead of after
+    // the slowest one.
+    await mapWithConcurrency(prepared, 3, async (file) => {
+      if (sessionLost) return;
+
+      try {
+        const response = await extract([file]);
+
+        const newRows = response.results.flatMap((result) =>
+          result.leads.map((lead) =>
+            makeRow(lead, { sourceFile: result.sourceFile, sourceKind: result.sourceKind }),
+          ),
+        );
+        found += newRows.length;
+        if (newRows.length > 0) setRows((current) => [...current, ...newRows]);
+
+        for (const result of response.results) {
+          for (const warning of result.warnings) warnings.push(`${result.sourceFile}: ${warning}`);
+        }
+        for (const failure of response.errors) failures.push(`${failure.sourceFile}: ${failure.error}`);
+      } catch (error) {
+        if (error instanceof UnauthorizedError) {
+          sessionLost = true;
+        } else {
+          failures.push(`${file.name}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      } finally {
+        setProgress((current) => (current ? { ...current, done: current.done + 1 } : current));
+      }
+    });
+
+    setProgress(null);
+    setBusy(false);
+
+    if (sessionLost) {
+      setAuth({ state: "out" });
+      setNotice({
+        kind: "error",
+        text: "Your session expired. Sign in again — your leads are still here.",
+      });
+      return;
+    }
+
+    // Only clear the queue of pages that were actually read.
+    setFiles([]);
+
+    const messages = [
+      `Found ${found} lead${found === 1 ? "" : "s"} across ` +
+        `${prepared.length} page${prepared.length === 1 ? "" : "s"}.`,
+      ...failures,
+      ...warnings,
+    ];
+    setNotice({ kind: failures.length > 0 ? "error" : "success", text: messages.join("  •  ") });
   }, [files]);
 
   const handleSignOut = useCallback(async () => {
@@ -208,7 +246,13 @@ export function App() {
       </header>
 
       <main>
-        <Uploader files={files} busy={busy} onFilesChange={setFiles} onExtract={handleExtract} />
+        <Uploader
+          files={files}
+          busy={busy}
+          progress={progress}
+          onFilesChange={setFiles}
+          onExtract={handleExtract}
+        />
 
         {storageWarning && (
           <div className="notice notice--error" role="alert">

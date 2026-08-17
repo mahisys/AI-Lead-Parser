@@ -35,6 +35,33 @@ For a single-origin production run:
 npm run build && npm start   # everything on http://localhost:3000
 ```
 
+## Deploying to Render
+
+`render.yaml` in the repo root is a Render blueprint, so most of this is
+clicking through:
+
+1. Push the branch, then in Render choose **New → Blueprint** and pick this
+   repo. It reads `render.yaml` and proposes a free web service.
+2. Render will ask for the two secrets that are deliberately not in the repo:
+   - `ANTHROPIC_API_KEY`
+   - `AUTH_USERS` — run `npm run add-user` locally and paste the line it prints
+3. Deploy. `NODE_ENV=production` and `TRUST_PROXY=1` are set by the blueprint;
+   both matter (Secure cookies and HSTS come from the first, working per-IP
+   login throttling from the second).
+
+Two things about the free plan worth planning around:
+
+- **It sleeps after ~15 minutes idle**, and the next request takes roughly 50
+  seconds to wake it. Open the URL once before you start scanning at a show
+  rather than discovering this at the booth.
+- **A redeploy or a wake-from-sleep signs everyone out**, because sessions are
+  held in memory. Saved leads are unaffected — they are in your browser.
+
+If you run with `NODE_ENV=production` locally over plain HTTP, login will appear
+to fail: the session cookie is marked `Secure`, so the browser refuses to store
+it without HTTPS. That is correct behaviour, not a bug — use `npm run dev`
+locally.
+
 ## Access control
 
 Every API route except `/api/health` requires a signed-in session. The account
@@ -102,11 +129,15 @@ clear the list once a show's leads are safely in your CRM.
 
 ## How extraction works
 
-Each uploaded page is sent to Claude as one request with a JSON Schema attached
-via `output_config.format`, so the response is guaranteed to match the lead
-contract rather than being coaxed into JSON by prompt text. Pages are processed
-concurrently — a stack of twelve directory pages does not go through one at a
-time.
+Each page is sent to Claude as its own request with a JSON Schema attached via
+`output_config.format`, so the response is guaranteed to match the lead contract
+rather than being coaxed into JSON by prompt text.
+
+Pages go up three at a time — enough to keep a stack of directory pages moving
+without tripping API rate limits. One request per page also means each request
+finishes well inside any hosting platform's timeout, a slow page cannot hold up
+the rest, and rows appear in the table as each page is read instead of after the
+slowest one in the batch.
 
 The extraction prompt is built around one rule: **transcribe, never infer.** The
 model is told not to construct an email from a name plus a company domain, not

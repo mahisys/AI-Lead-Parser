@@ -1,0 +1,26 @@
+# Render blueprint. Connect this repo in the Render dashboard and it reads this
+# file; the two secrets below are marked sync:false so they are entered in the
+# dashboard rather than committed here.
+services:
+  - type: web
+    name: lead-parser
+    runtime: node
+    plan: free
+    # --include=dev is load-bearing: NODE_ENV=production below applies to the
+    # build too, and npm then omits devDependencies — which is where vite and
+    # typescript live. Without it the build fails with "vite: not found".
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # Render terminates TLS at its proxy. Without this every request appears
+      # to come from the proxy's address and per-IP login throttling collapses
+      # into one shared bucket.
+      - key: TRUST_PROXY
+        value: "1"
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: AUTH_USERS
+        sync: false

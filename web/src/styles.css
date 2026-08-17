@@ -193,6 +193,21 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.progress {
+  height: 4px;
+  margin-top: 12px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.progress__bar {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
 /* ---------- buttons ---------- */
 
 .button {

@@ -5,13 +5,14 @@ import { formatBytes } from "../lib/image";
 interface UploaderProps {
   files: File[];
   busy: boolean;
+  progress: { done: number; total: number } | null;
   onFilesChange: (files: File[]) => void;
   onExtract: () => void;
 }
 
 const ACCEPT = "image/jpeg,image/png,image/gif,image/webp,application/pdf";
 
-export function Uploader({ files, busy, onFilesChange, onExtract }: UploaderProps) {
+export function Uploader({ files, busy, progress, onFilesChange, onExtract }: UploaderProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
 
@@ -93,7 +94,11 @@ export function Uploader({ files, busy, onFilesChange, onExtract }: UploaderProp
 
       <div className="panel__actions">
         <button type="button" className="button" disabled={busy || files.length === 0} onClick={onExtract}>
-          {busy ? "Reading…" : `Extract leads${files.length ? ` from ${files.length}` : ""}`}
+          {busy
+            ? progress
+              ? `Reading page ${Math.min(progress.done + 1, progress.total)} of ${progress.total}…`
+              : "Preparing…"
+            : `Extract leads${files.length ? ` from ${files.length}` : ""}`}
         </button>
         {files.length > 0 && !busy && (
           <button type="button" className="linkbutton" onClick={() => onFilesChange([])}>
@@ -101,6 +106,21 @@ export function Uploader({ files, busy, onFilesChange, onExtract }: UploaderProp
           </button>
         )}
       </div>
+
+      {progress && progress.total > 1 && (
+        <div
+          className="progress"
+          role="progressbar"
+          aria-valuenow={progress.done}
+          aria-valuemin={0}
+          aria-valuemax={progress.total}
+        >
+          <div
+            className="progress__bar"
+            style={{ width: `${(progress.done / progress.total) * 100}%` }}
+          />
+        </div>
+      )}
     </section>
   );
 }
