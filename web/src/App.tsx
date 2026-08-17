@@ -3,8 +3,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { emptyLead } from "@shared/lead";
 
 import { LeadTable } from "./components/LeadTable";
+import { Login } from "./components/Login";
 import { Uploader } from "./components/Uploader";
-import { extract } from "./lib/api";
+import { UnauthorizedError, currentUser, extract, logout } from "./lib/api";
 import { downloadCsv } from "./lib/csv";
 import { prepareForUpload } from "./lib/image";
 import { findDuplicateIds, makeRow, toCapturedLead, type LeadRow } from "./lib/rows";
@@ -12,7 +13,10 @@ import { clearStoredRows, loadRows, saveRows } from "./lib/storage";
 
 type Notice = { kind: "info" | "success" | "error"; text: string } | null;
 
+type Auth = { state: "checking" } | { state: "out" } | { state: "in"; username: string };
+
 export function App() {
+  const [auth, setAuth] = useState<Auth>({ state: "checking" });
   const [files, setFiles] = useState<File[]>([]);
   const [rows, setRows] = useState<LeadRow[]>(() => loadRows());
   const [previews, setPreviews] = useState<Record<string, string>>({});
@@ -23,6 +27,14 @@ export function App() {
 
   const previewsRef = useRef<Record<string, string>>({});
   previewsRef.current = previews;
+
+  // A session may already exist from a previous visit — ask the server rather
+  // than trusting anything held in the page.
+  useEffect(() => {
+    currentUser()
+      .then((username) => setAuth(username ? { state: "in", username } : { state: "out" }))
+      .catch(() => setAuth({ state: "out" }));
+  }, []);
 
   // Every edit is written straight back to storage — there is no save button,
   // and a refresh mid-show should cost nothing.
@@ -82,11 +94,32 @@ export function App() {
         text: messages.join("  •  "),
       });
     } catch (error) {
-      setNotice({ kind: "error", text: error instanceof Error ? error.message : String(error) });
+      if (error instanceof UnauthorizedError) {
+        setAuth({ state: "out" });
+        setNotice({ kind: "error", text: "Your session expired. Sign in again — your leads are still here." });
+      } else {
+        setNotice({ kind: "error", text: error instanceof Error ? error.message : String(error) });
+      }
     } finally {
       setBusy(false);
     }
   }, [files]);
+
+  const handleSignOut = useCallback(async () => {
+    const unexported = rows.filter((row) => !row.exportedAt).length;
+    if (
+      unexported > 0 &&
+      !window.confirm(
+        `${unexported} lead${unexported === 1 ? " has" : "s have"} not been downloaded yet. ` +
+          `They stay saved in this browser, but sign out anyway?`,
+      )
+    ) {
+      return;
+    }
+
+    await logout();
+    setAuth({ state: "out" });
+  }, [rows]);
 
   const handleDownload = useCallback(() => {
     if (selectedRows.length === 0) return;
@@ -144,6 +177,14 @@ export function App() {
 
   const lowConfidenceCount = selectedRows.filter((row) => row.confidence === "low").length;
 
+  if (auth.state === "checking") {
+    return <div className="booting">Loading…</div>;
+  }
+
+  if (auth.state === "out") {
+    return <Login onSignedIn={(username) => setAuth({ state: "in", username })} />;
+  }
+
   return (
     <div className="app">
       <header className="topbar">
@@ -151,11 +192,19 @@ export function App() {
           <h1>Lead Parser</h1>
           <p className="subtitle">Paper in, CSV out.</p>
         </div>
-        <span className="pill pill--good">
-          {rows.length === 0
-            ? "no leads saved"
-            : `${rows.length} lead${rows.length === 1 ? "" : "s"} saved on this device`}
-        </span>
+        <div className="topbar__right">
+          <span className="pill pill--good">
+            {rows.length === 0
+              ? "no leads saved"
+              : `${rows.length} lead${rows.length === 1 ? "" : "s"} saved on this device`}
+          </span>
+          <span className="topbar__user">
+            {auth.username}
+            <button type="button" className="linkbutton" onClick={handleSignOut}>
+              sign out
+            </button>
+          </span>
+        </div>
       </header>
 
       <main>

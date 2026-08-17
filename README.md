@@ -21,17 +21,60 @@ show over several sessions and export once at the end.
 ```sh
 npm install
 cp .env.example .env      # put your Anthropic API key in it
+npm run add-user          # create an account; paste the line it prints into AUTH_USERS
 npm run dev               # UI on http://localhost:5173, API on :3000
 ```
 
-That is the whole setup. Extraction runs on `claude-opus-5` by default;
-override with `ANTHROPIC_MODEL` if you need to.
+The server refuses to start with no accounts configured — see
+[Access control](#access-control) below. Extraction runs on `claude-opus-5` by
+default; override with `ANTHROPIC_MODEL` if you need to.
 
 For a single-origin production run:
 
 ```sh
 npm run build && npm start   # everything on http://localhost:3000
 ```
+
+## Access control
+
+Every API route except `/api/health` requires a signed-in session. The account
+list is fixed and lives only on the server — there is no signup, no password
+reset, and no database.
+
+**Accounts are configured, not compiled in.** `npm run add-user` prompts for a
+username and password and prints an `AUTH_USERS` line containing a random salt
+and an scrypt hash. Paste it into `.env`; add more accounts by comma-separating
+entries. The password itself is never written anywhere, so neither the repo nor
+the env file can give an account away — put it in a password manager, because
+the only way to change one is to generate a new entry.
+
+Passwords are deliberately *not* hardcoded into source files. Anything committed
+lives in git history permanently, so a password in a `.ts` file is exposed to
+everyone who clones the repo and cannot be un-leaked by editing it later.
+
+What is enforced:
+
+| Control | Behaviour |
+| --- | --- |
+| Password storage | scrypt, N=32768 — ~100 ms per verify, so an offline attack on a leaked hash list is expensive |
+| Comparison | Constant-time; unknown usernames still run a full hash against a decoy salt, so response time does not reveal which accounts exist |
+| Failed logins | Counted per IP **and** per username; past the threshold the lockout doubles each attempt to a 15-minute cap, and further attempts extend it |
+| Lockout bypass | None — a correct password during a lockout is still refused |
+| Error messages | Identical for a wrong password and an unknown user |
+| Session cookie | `HttpOnly` (unreadable from JavaScript, so XSS cannot lift it), `SameSite=Strict`, `Secure` under `NODE_ENV=production`, 32 random bytes from the CSPRNG |
+| Session lifetime | 12 h absolute, 2 h idle, both configurable; logout destroys it server-side |
+| CSRF | `SameSite=Strict` plus an Origin check that rejects cross-site state-changing requests |
+| Headers | CSP, `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, HSTS in production |
+| Startup | Refuses to boot with no accounts configured, rather than coming up open |
+
+Set `TRUST_PROXY=1` when deploying behind Render, Fly, or any platform proxy.
+Without it every request appears to come from the proxy's address and per-IP
+throttling collapses into one shared bucket.
+
+Two limits worth knowing. Sessions are held in memory, so a restart or redeploy
+signs everyone out — correct, but worth expecting. And the SPA shell itself is
+public: it contains no secrets and has to render the login screen. Everything
+behind it is gated.
 
 ## Where the data lives
 
@@ -50,6 +93,12 @@ stay until you clear them. Two consequences worth knowing:
 
 If storage fills up or is unavailable (private browsing, for instance), the app
 says so plainly and keeps working in memory for that session.
+
+Signing out does **not** erase saved leads — that would destroy unexported work
+on a mis-click. It means the device itself is the security boundary for lead
+data: anyone with an unlocked browser profile can read it through developer
+tools without logging in. Use full-disk encryption and a device passcode, and
+clear the list once a show's leads are safely in your CRM.
 
 ## How extraction works
 
@@ -109,6 +158,12 @@ occur.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
+| `AUTH_USERS` | — | **Required.** Accounts as `user:salt:hash`, comma-separated |
+| `SESSION_TTL_HOURS` | `12` | Absolute session lifetime |
+| `SESSION_IDLE_HOURS` | `2` | Idle timeout |
+| `MAX_LOGIN_FAILURES` | `5` | Failures before lockout begins |
+| `TRUST_PROXY` | off | Set to `1` behind a platform proxy |
+| `NODE_ENV` | — | `production` enables Secure cookies and HSTS |
 | `ANTHROPIC_API_KEY` | — | Required for extraction |
 | `ANTHROPIC_MODEL` | `claude-opus-5` | Extraction model |
 | `EXTRACTION_EFFORT` | `medium` | `low`–`max`; raise for dense or degraded pages |

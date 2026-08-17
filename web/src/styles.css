@@ -93,6 +93,21 @@ body {
   white-space: nowrap;
 }
 
+.topbar__right {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.topbar__user {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
 .pill--good { color: var(--good); border-color: color-mix(in srgb, var(--good) 40%, var(--border)); }
 .pill--bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, var(--border)); }
 .pill--idle { color: var(--muted); }
@@ -435,6 +450,81 @@ body {
 .warnpill {
   font-size: 13px;
   color: var(--warn);
+}
+
+/* ---------- login ---------- */
+
+.booting {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 70vh;
+  color: var(--muted);
+}
+
+.login {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  padding: 24px;
+}
+
+.login__card {
+  width: 100%;
+  max-width: 360px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 28px;
+}
+
+.login__card h1 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.login__card .subtitle {
+  margin: 4px 0 22px;
+}
+
+.login__card .button {
+  width: 100%;
+  margin-top: 6px;
+}
+
+.field {
+  display: block;
+  margin-bottom: 16px;
+}
+
+.field span {
+  display: block;
+  font-size: 13px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.field input {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+  padding: 10px 12px;
+}
+
+.field input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.login__error {
+  color: var(--bad);
+  font-size: 13px;
+  margin: 0 0 14px;
 }
 
 /* ---------- lightbox ---------- */

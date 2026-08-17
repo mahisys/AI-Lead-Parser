@@ -15,6 +15,7 @@
     "build:server": "tsc -p tsconfig.server.json",
     "build:web": "vite build",
     "start": "node dist/server/index.js",
+    "add-user": "tsx scripts/add-user.ts",
     "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p web/tsconfig.json --noEmit"
   },
   "dependencies": {
