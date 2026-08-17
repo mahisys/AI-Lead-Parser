@@ -1,15 +1,10 @@
 import type { Confidence, Lead } from "@shared/lead";
 
-export interface LeadRow extends Lead {
-  id: string;
-  sourceFile: string;
-  sourceKind: "business_card" | "directory_page" | "other";
-  selected: boolean;
-  isDuplicate: boolean;
-}
+import type { LeadRow } from "../lib/rows";
 
 interface LeadTableProps {
   rows: LeadRow[];
+  duplicateIds: Set<string>;
   previews: Record<string, string>;
   onChange: (id: string, patch: Partial<LeadRow>) => void;
   onRemove: (id: string) => void;
@@ -28,7 +23,14 @@ const FIELDS: Array<{ key: keyof Lead; label: string; wide?: boolean }> = [
   { key: "notes", label: "Notes", wide: true },
 ];
 
-export function LeadTable({ rows, previews, onChange, onRemove, onPreview }: LeadTableProps) {
+export function LeadTable({
+  rows,
+  duplicateIds,
+  previews,
+  onChange,
+  onRemove,
+  onPreview,
+}: LeadTableProps) {
   return (
     <div className="tablewrap">
       <table className="leadtable">
@@ -58,7 +60,7 @@ export function LeadTable({ rows, previews, onChange, onRemove, onPreview }: Lea
                   type="checkbox"
                   checked={row.selected}
                   onChange={(event) => onChange(row.id, { selected: event.target.checked })}
-                  aria-label={`Include ${row.fullName || row.company || "lead"}`}
+                  aria-label={`Include ${row.fullName || row.company || "lead"} in the export`}
                 />
               </td>
 
@@ -67,9 +69,17 @@ export function LeadTable({ rows, previews, onChange, onRemove, onPreview }: Lea
                   value={row.confidence}
                   onChange={(confidence) => onChange(row.id, { confidence })}
                 />
-                {row.isDuplicate && (
-                  <span className="badge badge--dupe" title="A matching lead is already in the sheet">
+                {duplicateIds.has(row.id) && (
+                  <span className="badge badge--dupe" title="An earlier row in this list matches this lead">
                     dupe
+                  </span>
+                )}
+                {row.exportedAt && (
+                  <span
+                    className="badge badge--exported"
+                    title={`Included in a CSV download on ${new Date(row.exportedAt).toLocaleString()}`}
+                  >
+                    exported
                   </span>
                 )}
               </td>
@@ -80,7 +90,9 @@ export function LeadTable({ rows, previews, onChange, onRemove, onPreview }: Lea
                     className="cell"
                     value={row[field.key] as string}
                     placeholder="—"
-                    onChange={(event) => onChange(row.id, { [field.key]: event.target.value } as Partial<LeadRow>)}
+                    onChange={(event) =>
+                      onChange(row.id, { [field.key]: event.target.value } as Partial<LeadRow>)
+                    }
                   />
                 </td>
               ))}

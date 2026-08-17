@@ -216,6 +216,10 @@ body {
   cursor: not-allowed;
 }
 
+.linkbutton--danger:hover:not(:disabled) {
+  color: var(--bad);
+}
+
 /* ---------- notices ---------- */
 
 .notice {
@@ -362,6 +366,13 @@ body {
   cursor: default;
 }
 
+.badge--exported {
+  margin-left: 4px;
+  color: var(--muted);
+  cursor: default;
+  font-weight: 500;
+}
+
 .thumb {
   width: 46px;
   height: 34px;
@@ -416,13 +427,9 @@ body {
   margin-left: auto;
 }
 
-.toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.actionbar__status {
   font-size: 13px;
   color: var(--muted);
-  cursor: pointer;
 }
 
 .warnpill {

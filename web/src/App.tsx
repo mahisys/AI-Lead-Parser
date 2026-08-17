@@ -1,43 +1,46 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { dedupeKey, emptyLead, type CapturedLead, type SheetStatus } from "@shared/lead";
+import { emptyLead } from "@shared/lead";
 
-import { LeadTable, type LeadRow } from "./components/LeadTable";
+import { LeadTable } from "./components/LeadTable";
 import { Uploader } from "./components/Uploader";
-import { appendLeads, extract, fetchSheetStatus } from "./lib/api";
+import { extract } from "./lib/api";
+import { downloadCsv } from "./lib/csv";
 import { prepareForUpload } from "./lib/image";
+import { findDuplicateIds, makeRow, toCapturedLead, type LeadRow } from "./lib/rows";
+import { clearStoredRows, loadRows, saveRows } from "./lib/storage";
 
 type Notice = { kind: "info" | "success" | "error"; text: string } | null;
 
 export function App() {
   const [files, setFiles] = useState<File[]>([]);
-  const [rows, setRows] = useState<LeadRow[]>([]);
+  const [rows, setRows] = useState<LeadRow[]>(() => loadRows());
   const [previews, setPreviews] = useState<Record<string, string>>({});
-  const [existingKeys, setExistingKeys] = useState<Set<string>>(new Set());
-  const [sheet, setSheet] = useState<SheetStatus | null>(null);
   const [busy, setBusy] = useState(false);
-  const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
-  const [skipDuplicates, setSkipDuplicates] = useState(true);
+  const [storageWarning, setStorageWarning] = useState<string | null>(null);
   const [previewFile, setPreviewFile] = useState<string | null>(null);
 
   const previewsRef = useRef<Record<string, string>>({});
   previewsRef.current = previews;
 
+  // Every edit is written straight back to storage — there is no save button,
+  // and a refresh mid-show should cost nothing.
   useEffect(() => {
-    fetchSheetStatus()
-      .then(setSheet)
-      .catch((error: Error) => setSheet({ connected: false, error: error.message }));
-  }, []);
+    const outcome = saveRows(rows);
+    setStorageWarning(outcome.ok ? null : outcome.reason);
+  }, [rows]);
 
-  // Object URLs live as long as the rows that reference them.
+  // Object URLs are only valid for this page load; they are freed on unmount.
   useEffect(() => {
     return () => {
       for (const url of Object.values(previewsRef.current)) URL.revokeObjectURL(url);
     };
   }, []);
 
+  const duplicateIds = useMemo(() => findDuplicateIds(rows), [rows]);
   const selectedRows = useMemo(() => rows.filter((row) => row.selected), [rows]);
+  const exportedCount = useMemo(() => rows.filter((row) => row.exportedAt).length, [rows]);
 
   const handleExtract = useCallback(async () => {
     if (files.length === 0) return;
@@ -48,7 +51,7 @@ export function App() {
       const prepared = await Promise.all(files.map(prepareForUpload));
       const response = await extract(prepared);
 
-      const nextPreviews: Record<string, string> = { ...previewsRef.current };
+      const nextPreviews = { ...previewsRef.current };
       for (const file of prepared) {
         if (file.type.startsWith("image/") && !nextPreviews[file.name]) {
           nextPreviews[file.name] = URL.createObjectURL(file);
@@ -56,35 +59,23 @@ export function App() {
       }
       setPreviews(nextPreviews);
 
-      const keys = new Set(response.existingKeys);
-      setExistingKeys(keys);
-
-      const newRows: LeadRow[] = [];
-      for (const result of response.results) {
-        for (const lead of result.leads) {
-          const key = dedupeKey(lead);
-          newRows.push({
-            ...lead,
-            id: crypto.randomUUID(),
-            sourceFile: result.sourceFile,
-            sourceKind: result.sourceKind,
-            selected: true,
-            isDuplicate: Boolean(key) && keys.has(key),
-          });
-        }
-      }
+      const newRows = response.results.flatMap((result) =>
+        result.leads.map((lead) =>
+          makeRow(lead, { sourceFile: result.sourceFile, sourceKind: result.sourceKind }),
+        ),
+      );
 
       setRows((current) => [...current, ...newRows]);
       setFiles([]);
 
-      const pageWarnings = response.results.flatMap((r) =>
-        r.warnings.map((w) => `${r.sourceFile}: ${w}`),
-      );
-      const messages: string[] = [
-        `Found ${newRows.length} lead${newRows.length === 1 ? "" : "s"} across ${response.results.length} page${response.results.length === 1 ? "" : "s"}.`,
+      const messages = [
+        `Found ${newRows.length} lead${newRows.length === 1 ? "" : "s"} across ` +
+          `${response.results.length} page${response.results.length === 1 ? "" : "s"}.`,
       ];
       for (const failure of response.errors) messages.push(`${failure.sourceFile}: ${failure.error}`);
-      for (const warning of pageWarnings) messages.push(warning);
+      for (const result of response.results) {
+        for (const warning of result.warnings) messages.push(`${result.sourceFile}: ${warning}`);
+      }
 
       setNotice({
         kind: response.errors.length > 0 ? "error" : "success",
@@ -97,62 +88,32 @@ export function App() {
     }
   }, [files]);
 
-  const handleSend = useCallback(async () => {
+  const handleDownload = useCallback(() => {
     if (selectedRows.length === 0) return;
-    setSending(true);
-    setNotice({ kind: "info", text: "Writing to Google Sheets…" });
 
-    const payload: CapturedLead[] = selectedRows.map((row) => ({
-      fullName: row.fullName,
-      jobTitle: row.jobTitle,
-      company: row.company,
-      email: row.email,
-      phone: row.phone,
-      website: row.website,
-      address: row.address,
-      boothNumber: row.boothNumber,
-      categories: row.categories,
-      notes: row.notes,
-      confidence: row.confidence,
-      sourceFile: row.sourceFile,
-      sourceKind: row.sourceKind,
-    }));
+    downloadCsv(selectedRows.map(toCapturedLead));
 
-    try {
-      const result = await appendLeads(payload, skipDuplicates);
-      const sentIds = new Set(selectedRows.map((row) => row.id));
-      setRows((current) => current.filter((row) => !sentIds.has(row.id)));
+    // Rows stay in the list — the user clears them when they are ready — but
+    // they are marked and deselected so the next download does not repeat them.
+    const stamp = new Date().toISOString();
+    const exportedIds = new Set(selectedRows.map((row) => row.id));
+    setRows((current) =>
+      current.map((row) =>
+        exportedIds.has(row.id)
+          ? { ...row, selected: false, exportedAt: row.exportedAt ?? stamp }
+          : row,
+      ),
+    );
 
-      const skipped = result.skippedDuplicates
-        ? ` ${result.skippedDuplicates} duplicate${result.skippedDuplicates === 1 ? "" : "s"} skipped.`
-        : "";
-      setNotice({
-        kind: "success",
-        text: `Wrote ${result.appended} lead${result.appended === 1 ? "" : "s"} to the sheet.${skipped}`,
-      });
-
-      fetchSheetStatus().then(setSheet).catch(() => undefined);
-    } catch (error) {
-      setNotice({ kind: "error", text: error instanceof Error ? error.message : String(error) });
-    } finally {
-      setSending(false);
-    }
-  }, [selectedRows, skipDuplicates]);
+    setNotice({
+      kind: "success",
+      text: `Downloaded ${selectedRows.length} lead${selectedRows.length === 1 ? "" : "s"} as CSV. They stay in the list until you clear them.`,
+    });
+  }, [selectedRows]);
 
   const updateRow = useCallback((id: string, patch: Partial<LeadRow>) => {
-    setRows((current) =>
-      current.map((row) => {
-        if (row.id !== id) return row;
-        const next = { ...row, ...patch };
-        // Editing an identifying field can change duplicate status.
-        if ("email" in patch || "company" in patch || "fullName" in patch) {
-          const key = dedupeKey(next);
-          next.isDuplicate = Boolean(key) && existingKeys.has(key);
-        }
-        return next;
-      }),
-    );
-  }, [existingKeys]);
+    setRows((current) => current.map((row) => (row.id === id ? { ...row, ...patch } : row)));
+  }, []);
 
   const removeRow = useCallback((id: string) => {
     setRows((current) => current.filter((row) => row.id !== id));
@@ -161,16 +122,25 @@ export function App() {
   const addBlankRow = useCallback(() => {
     setRows((current) => [
       ...current,
-      {
-        ...emptyLead(),
-        id: crypto.randomUUID(),
-        sourceFile: "manual entry",
-        sourceKind: "other",
-        selected: true,
-        isDuplicate: false,
-      },
+      makeRow(emptyLead(), { sourceFile: "manual entry", sourceKind: "other" }),
     ]);
   }, []);
+
+  const clearExported = useCallback(() => {
+    setRows((current) => current.filter((row) => !row.exportedAt));
+    setNotice({ kind: "info", text: "Cleared the rows you had already downloaded." });
+  }, []);
+
+  const clearAll = useCallback(() => {
+    const message =
+      `Delete all ${rows.length} lead${rows.length === 1 ? "" : "s"}? ` +
+      `This cannot be undone — download a CSV first if you still need them.`;
+    if (!window.confirm(message)) return;
+
+    setRows([]);
+    clearStoredRows();
+    setNotice({ kind: "info", text: "Cleared the list." });
+  }, [rows.length]);
 
   const lowConfidenceCount = selectedRows.filter((row) => row.confidence === "low").length;
 
@@ -179,18 +149,33 @@ export function App() {
       <header className="topbar">
         <div>
           <h1>Lead Parser</h1>
-          <p className="subtitle">Paper in, Google Sheets out.</p>
+          <p className="subtitle">Paper in, CSV out.</p>
         </div>
-        <SheetPill status={sheet} />
+        <span className="pill pill--good">
+          {rows.length === 0
+            ? "no leads saved"
+            : `${rows.length} lead${rows.length === 1 ? "" : "s"} saved on this device`}
+        </span>
       </header>
 
       <main>
         <Uploader files={files} busy={busy} onFilesChange={setFiles} onExtract={handleExtract} />
 
+        {storageWarning && (
+          <div className="notice notice--error" role="alert">
+            {storageWarning}
+          </div>
+        )}
+
         {notice && (
           <div className={`notice notice--${notice.kind}`} role="status">
             {notice.text}
-            <button type="button" className="notice__close" onClick={() => setNotice(null)} aria-label="Dismiss">
+            <button
+              type="button"
+              className="notice__close"
+              onClick={() => setNotice(null)}
+              aria-label="Dismiss"
+            >
               ×
             </button>
           </div>
@@ -200,7 +185,7 @@ export function App() {
           <section className="panel panel--flush">
             <div className="review__header">
               <h2>
-                Review <span className="count">{rows.length}</span>
+                Leads <span className="count">{rows.length}</span>
               </h2>
               <div className="review__tools">
                 <button type="button" className="linkbutton" onClick={addBlankRow}>
@@ -220,11 +205,20 @@ export function App() {
                 >
                   select none
                 </button>
+                {exportedCount > 0 && (
+                  <button type="button" className="linkbutton" onClick={clearExported}>
+                    clear {exportedCount} exported
+                  </button>
+                )}
+                <button type="button" className="linkbutton linkbutton--danger" onClick={clearAll}>
+                  clear all
+                </button>
               </div>
             </div>
 
             <LeadTable
               rows={rows}
+              duplicateIds={duplicateIds}
               previews={previews}
               onChange={updateRow}
               onRemove={removeRow}
@@ -233,21 +227,18 @@ export function App() {
           </section>
         ) : (
           <p className="empty">
-            Nothing to review yet. Upload a stack of business cards or exhibitor directory pages to get started.
+            Nothing here yet. Upload a stack of business cards or exhibitor directory pages to get started —
+            leads stay on this device until you clear them.
           </p>
         )}
       </main>
 
       {rows.length > 0 && (
         <footer className="actionbar">
-          <label className="toggle">
-            <input
-              type="checkbox"
-              checked={skipDuplicates}
-              onChange={(event) => setSkipDuplicates(event.target.checked)}
-            />
-            Skip leads already in the sheet
-          </label>
+          <span className="actionbar__status">
+            {selectedRows.length} of {rows.length} selected
+            {duplicateIds.size > 0 && ` · ${duplicateIds.size} flagged as duplicates`}
+          </span>
 
           <div className="actionbar__right">
             {lowConfidenceCount > 0 && (
@@ -258,39 +249,25 @@ export function App() {
             <button
               type="button"
               className="button"
-              disabled={sending || selectedRows.length === 0 || !sheet?.connected}
-              onClick={handleSend}
-              title={sheet?.connected ? undefined : "Connect a Google Sheet first"}
+              disabled={selectedRows.length === 0}
+              onClick={handleDownload}
             >
-              {sending ? "Sending…" : `Send ${selectedRows.length} to Sheets`}
+              Download {selectedRows.length} as CSV
             </button>
           </div>
         </footer>
       )}
 
       {previewFile && previews[previewFile] && (
-        <div className="lightbox" role="dialog" aria-label={previewFile} onClick={() => setPreviewFile(null)}>
+        <div
+          className="lightbox"
+          role="dialog"
+          aria-label={previewFile}
+          onClick={() => setPreviewFile(null)}
+        >
           <img src={previews[previewFile]} alt={previewFile} />
         </div>
       )}
     </div>
-  );
-}
-
-function SheetPill({ status }: { status: SheetStatus | null }) {
-  if (!status) return <span className="pill pill--idle">checking sheet…</span>;
-
-  if (!status.connected) {
-    return (
-      <span className="pill pill--bad" title={status.error}>
-        sheet not connected
-      </span>
-    );
-  }
-
-  return (
-    <span className="pill pill--good" title={`${status.spreadsheetTitle} → ${status.tabName}`}>
-      {status.spreadsheetTitle ?? "sheet"} · {status.dataRowCount ?? 0} rows
-    </span>
   );
 }

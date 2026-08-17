@@ -1,6 +1,6 @@
 /**
- * The lead shape shared by the extraction backend, the review UI, and the
- * Google Sheets writer. Field order here is the column order in the sheet.
+ * The lead shape shared by the extraction backend and the review UI.
+ * Field order in CSV_HEADERS is the column order of the exported CSV.
  */
 
 export type Confidence = "high" | "medium" | "low";
@@ -21,8 +21,9 @@ export interface Lead {
   confidence: Confidence;
 }
 
-/** A lead plus the provenance the UI and the sheet care about. */
+/** A lead plus the provenance worth keeping once it leaves the page it came from. */
 export interface CapturedLead extends Lead {
+  capturedAt: string;
   sourceFile: string;
   sourceKind: SourceKind;
 }
@@ -49,28 +50,10 @@ export interface ExtractResponse {
   model: string;
   results: ExtractionResult[];
   errors: ExtractionError[];
-  /** Dedupe keys already present in the sheet, so the UI can flag repeats. */
-  existingKeys: string[];
 }
 
-export interface SheetStatus {
-  connected: boolean;
-  spreadsheetTitle?: string;
-  spreadsheetId?: string;
-  tabName?: string;
-  dataRowCount?: number;
-  serviceAccountEmail?: string;
-  error?: string;
-}
-
-export interface AppendResponse {
-  appended: number;
-  skippedDuplicates: number;
-  updatedRange: string | null;
-}
-
-/** Columns written to the sheet, in order. */
-export const SHEET_HEADERS = [
+/** CSV columns, in order. */
+export const CSV_HEADERS = [
   "Captured At",
   "Source File",
   "Source Kind",
@@ -86,6 +69,25 @@ export const SHEET_HEADERS = [
   "Notes",
   "Confidence",
 ] as const;
+
+export function toCsvRow(lead: CapturedLead): string[] {
+  return [
+    lead.capturedAt,
+    lead.sourceFile,
+    lead.sourceKind,
+    lead.fullName,
+    lead.jobTitle,
+    lead.company,
+    lead.email,
+    lead.phone,
+    lead.website,
+    lead.boothNumber,
+    lead.address,
+    lead.categories.join(", "),
+    lead.notes,
+    lead.confidence,
+  ];
+}
 
 export function emptyLead(): Lead {
   return {
@@ -106,7 +108,8 @@ export function emptyLead(): Lead {
 /**
  * Dedupe key for a lead. Email wins when present because it is the only field
  * that is reliably unique; otherwise fall back to company + person.
- * Returns "" when there is not enough information to compare on.
+ * Returns "" when there is not enough information to compare on — a bare name
+ * is never a match, since two people can share one.
  */
 export function dedupeKey(lead: Pick<Lead, "email" | "company" | "fullName">): string {
   const email = lead.email.trim().toLowerCase();
